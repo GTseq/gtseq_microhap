@@ -11,7 +11,7 @@ catalog, calls diploid genotypes, exports phased microhaplotype and optional
 single-SNP outputs, and supports accessory presence/absence assays such as
 sexID and parasite detection.
 
-Key features in version 0.3.4
+Key features in version 0.3.5
 -----------------------------------------------
 1. Quality-aware R1/R2 read resolution
    - Identifies R1 reads beginning with a locus-specific forward primer
@@ -48,6 +48,10 @@ Key features in version 0.3.4
      marker abundance categories
    - Accessory marker dashboards and summary tables
 
+6. Genotype-specific heterozygote dashboard markers
+   - Orange shapes identify observed heterozygous allele pairs in both scatter plots
+   - Filled markers cycle through 15 shapes, then open markers, then repeat
+
 Outputs (written to --outdir)
 -----------------------------
 sample_stats.tsv
@@ -77,7 +81,7 @@ manuscript/preprint and the original GT-seq method paper.
 
 Version
 -------
-0.3.4
+0.3.5
 
 Author
 ------
@@ -86,7 +90,7 @@ GTseek LLC
 
 """
 
-__version__ = "0.3.4"
+__version__ = "0.3.5"
 
 import os, sys, re, gzip, csv, collections, math
 import statistics
@@ -462,14 +466,36 @@ def load_se_targets(path):
 
 
 def find_single_fastqs(indir):
-    paths = sorted(p for p in indir.iterdir() if p.name.endswith((".fastq", ".fastq.gz"))
-                   and not R2_TAG.search(p.name) and not p.name.startswith("resolved_"))
+    paths = sorted(
+        p for p in indir.iterdir()
+        if p.name.endswith((".fastq", ".fastq.gz"))
+        and not R2_TAG.search(p.name)
+        and not p.name.startswith("resolved_")
+    )
+
     samples = {}
+
     for path in paths:
-        sample = infer_sample_base(path.name)
+        # Preserve SampleID and Illumina sample number.
+        # Example:
+        # T176_S440_L001_R1_001.fastq.gz -> T176_S440
+        match = re.match(
+            r"^(.+_S\d+)_L\d{3}_R1_\d{3}\.fastq(?:\.gz)?$",
+            path.name
+        )
+
+        if match:
+            sample = match.group(1)
+        else:
+            sample = infer_sample_base(path.name)
+
         if sample in samples:
-            raise ValueError(f"Multiple SE files resolve to sample {sample}; merge lanes first")
+            raise ValueError(
+                f"Multiple SE files resolve to sample {sample}; merge lanes first"
+            )
+
         samples[sample] = path
+
     return samples
 
 
@@ -1183,8 +1209,8 @@ def call_from_resolved_fastqs(
     allele_depth_rows: list[dict] = []  # all observed catalog alleles + off-catalog background
 
     # for plots
-    locus_points_a1a2 = defaultdict(list)        # (a1_ct, a2_ct, call, code_for_hom_or_None)
-    locus_points_depth_pct = defaultdict(list)   # (depth, a2_pct, call, code_for_hom_or_None)
+    locus_points_a1a2 = defaultdict(list)        # (a1_ct, a2_ct, call, allele_code_or_het_pair_or_None)
+    locus_points_depth_pct = defaultdict(list)   # (depth, a2_pct, call, allele_code_or_het_pair_or_None)
     locus_called_samples = defaultdict(int)
     locus_total_samples  = defaultdict(int)
     locus_background_sum = defaultdict(float)    # sum over samples of background fraction (later / n)
@@ -1342,9 +1368,13 @@ def call_from_resolved_fastqs(
                 "A2_pct": round(a2_pct, 2), "call": call
             })
 
-            code_for_hom = int(a1_code) if call == "HOM" else None
-            locus_points_a1a2[loc].append((a1_ct, a2_ct, call, code_for_hom))
-            locus_points_depth_pct[loc].append((denom, a2_pct, call, code_for_hom))
+            plot_code = None
+            if call == "HOM":
+                plot_code = int(a1_code)
+            elif call == "HET":
+                plot_code = tuple(sorted((int(a1_code), int(a2_code))))
+            locus_points_a1a2[loc].append((a1_ct, a2_ct, call, plot_code))
+            locus_points_depth_pct[loc].append((denom, a2_pct, call, plot_code))
 
             # background fraction: (off-catalog + other-catalog) / total_reads_for_loc
             other_catalog = total_cat - denom
@@ -1479,7 +1509,6 @@ def plot_locus_dashboard(
                   hspace=0.35, wspace=0.28)
     fig.subplots_adjust(top=0.88)
 
-    het_style = dict(marker="o", linestyle="none", alpha=0.9, color="C1", rasterized=True)
     nc_style  = dict(marker="x", linestyle="none", alpha=0.9, color="k",  rasterized=True)
     low_style = dict(marker="^", linestyle="none", alpha=0.9, color="red", rasterized=True)
 
@@ -1520,21 +1549,56 @@ def plot_locus_dashboard(
                 x, y, call = t
                 yield (x, y, call, None)
 
+    # One deterministic, locus-specific mapping shared by both scatter plots.
+    het_markers = ('o', 's', '^', 'D', 'v', 'p', 'P', 'X', '<', '>',
+                   'h', '8', 'H', 'd', '*')
+
+    def het_key(code):
+        # Legacy plot inputs without allele pairs retain orange circles.
+        return tuple(sorted(code)) if isinstance(code, (tuple, list)) and len(code) == 2 else None
+
+    pts = list(_iter_points4(points_a1a2))
+    pts2 = list(_iter_points4(depths_a2pct))
+    het_pairs = sorted({het_key(code) for _, _, call, code in pts + pts2
+                        if call == "HET" and het_key(code) is not None})
+    het_styles = {
+        pair: (het_markers[i % len(het_markers)],
+               (i // len(het_markers)) % 2 == 0)
+        for i, pair in enumerate(het_pairs)
+    }
+
+    def plot_het(ax, points):
+        groups = defaultdict(lambda: ([], []))
+        for x, y, call, code in points:
+            if call == "HET":
+                xs, ys = groups[het_key(code)]
+                xs.append(x)
+                ys.append(y)
+        # Draw open symbols last so their outlines remain visible on overlaps.
+        for filled in (True, False):
+            for pair in [None] + het_pairs:
+                if pair not in groups:
+                    continue
+                marker, is_filled = het_styles.get(pair, ('o', True))
+                if is_filled != filled:
+                    continue
+                xs, ys = groups[pair]
+                ax.plot(xs, ys, marker=marker, linestyle="none", color="C1",
+                        markerfacecolor="C1" if filled else "none",
+                        markeredgecolor="C1", markeredgewidth=1.2,
+                        markersize=6, alpha=0.9, rasterized=True)
+
     # ---------------------------
     # Top-left: A1 vs A2 counts
     # ---------------------------
     ax1 = fig.add_subplot(gs[0, 0])
-    pts = list(_iter_points4(points_a1a2))
     xs = [x for (x, y, call, code) in pts if call == "HOM"]
     ys = [y for (x, y, call, code) in pts if call == "HOM"]
     cs = [code for (x, y, call, code) in pts if call == "HOM"]
     if xs:
         plot_hom(ax1, xs, ys, cs)
 
-    xs = [x for (x, y, call, _) in pts if call == "HET"]
-    ys = [y for (x, y, call, _) in pts if call == "HET"]
-    if xs:
-        ax1.plot(xs, ys, **het_style)
+    plot_het(ax1, pts)
 
     xs = [x for (x, y, call, _) in pts if call == "NC"]
     ys = [y for (x, y, call, _) in pts if call == "NC"]
@@ -1569,17 +1633,13 @@ def plot_locus_dashboard(
     # Top-right: depth vs %A2
     # ---------------------------
     ax2 = fig.add_subplot(gs[0, 1])
-    pts2 = list(_iter_points4(depths_a2pct))
     xs = [d for (d, p, call, code) in pts2 if call == "HOM"]
     ys = [p for (d, p, call, code) in pts2 if call == "HOM"]
     cs = [code for (d, p, call, code) in pts2 if call == "HOM"]
     if xs:
         plot_hom(ax2, xs, ys, cs)
 
-    xs = [d for (d, p, call, _) in pts2 if call == "HET"]
-    ys = [p for (d, p, call, _) in pts2 if call == "HET"]
-    if xs:
-        ax2.plot(xs, ys, **het_style)
+    plot_het(ax2, pts2)
 
     xs = [d for (d, p, call, _) in pts2 if call == "NC"]
     ys = [p for (d, p, call, _) in pts2 if call == "NC"]
@@ -2529,9 +2589,10 @@ def marker_specific_sexid_class(
     if expected_p_ot <= 0:
         return ('no_call', 'no_call', 'NO_CALIBRATION')
 
+    # After marker calibration, normalized abundance determines presence.
+    # The absolute min_marker_pot remains a calibration-only threshold.
     marker_pass = (
         reads >= min_marker_reads
-        and observed_p_ot >= min_marker_pot
         and ratio >= ratio_hetero_min
     )
     if marker_pass:
@@ -2693,7 +2754,7 @@ def summarize_sexid_markers(
                 ratio = observed_p_ot / expected_p_ot
                 max_ratio = max(max_ratio, ratio)
                 ratios.append(min(1.0, ratio))
-            pass_marker = int(expected_p_ot > 0 and reads >= min_marker_reads and observed_p_ot >= min_marker_pot and ratio >= hetero_score_min)
+            pass_marker = int(expected_p_ot > 0 and reads >= min_marker_reads and ratio >= hetero_score_min)
             marker_gametic_class, marker_sex_call, marker_status = marker_specific_sexid_class(
                 reads=reads,
                 total_pb_reads=total_pb,

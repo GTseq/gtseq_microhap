@@ -5,7 +5,7 @@ Direct microhaplotype cataloging and genotyping for GT-seq paired-end and single
 
 `gtseq_microhap_catalog_and_call.py` resolves primer-bounded paired-end reads or probe-validated single-end reads, builds a microhaplotype allele catalog, calls diploid genotypes, exports phased microhaplotypes, optional single-SNP matrices, accessory assay calls, publication-quality QC plots, and reference-anchored VCF output.
 
-**Current release:** **v0.3.4**
+**Current release:** **v0.3.5**
 
 ---
 
@@ -20,7 +20,7 @@ Direct microhaplotype cataloging and genotyping for GT-seq paired-end and single
 - Optional single-SNP exports
 - SexID and parasite/presence/absence assays
 - Reference-anchored VCF export
-- Publication-quality QC dashboards
+- Publication-quality QC dashboards with genotype-specific heterozygote marker shapes and fill styles
 
 ---
 
@@ -84,11 +84,15 @@ The SE resolver requires a read to start with the locus's forward primer and con
 
 If the reverse complement of the reverse primer (`RC-REV`) occurs downstream, the resolver trims **after** the complete RC-REV sequence. Both primer sequences remain in the resolved read. If RC-REV is absent, the read is retained to its sequenced endpoint, subject to the amplicon-length limits. Ambiguous matches to multiple loci are discarded. R2 files and existing `resolved_` FASTQs are excluded from SE input discovery; multiple SE files collapsing to the same sample name must be merged beforehand.
 
+In v0.3.5, standard Illumina SE filenames retain the sample number in the sample identifier (e.g., `T176_S440_L001_R1_001.fastq.gz` becomes `T176_S440`). Files resolving to the same identifier must still be merged beforehand.
+
 **Important limitation:** Reads from the same biological allele that end at different positions are distinct full-length sequences to the unchanged catalog. For reliable SE genotyping, use read lengths that consistently span the target or evaluate potential terminal-length artifacts and background fractions.
 
 ### Optional inputs
 
 SexID and parasite marker lists may also be supplied using the existing command-line options.
+
+In v0.3.5, post-calibration sexID marker presence is evaluated using the observed-to-expected pOT ratio and minimum marker read count. The absolute minimum marker pOT threshold is retained for calibration but is no longer an independent requirement for post-calibration presence calls. This correction applies to both marker classification and summary pass criteria.
 
 ---
 
@@ -142,6 +146,12 @@ All outputs are written to `--outdir` unless otherwise noted.
 | `microhap_on_target_fraction.png` | Distribution of on-target fractions across samples. |
 | `plots/` | Per-locus QC dashboards including A1/A2 behavior, depth, allele frequencies, background, and call rate. |
 
+## Locus QC dashboards
+
+The A1 versus A2 read-count and depth versus A2 percentage plots distinguish observed heterozygous allele combinations using orange marker shapes. The first 15 combinations use filled markers, the next 15 use open markers with orange outlines, and the cycle repeats for additional combinations. Assignments are based on sorted, unordered allele-code pairs and are shared across both plots within each locus. Open markers are drawn after filled markers to improve visibility.
+
+This visualization helps identify genotype-specific allelic imbalance and potential amplification bias at highly polymorphic loci. Marker assignments are locus-specific; shapes may represent different allele combinations at different loci, and styles are reused when more than 30 combinations are observed. Homozygote and failed-call representations and the diploid genotype calling model are unchanged.
+
 ## Optional outputs
 
 | Output | Trigger | Description |
@@ -175,6 +185,14 @@ The help output documents every option and its default value.
 ---
 
 ## Version history
+
+### v0.3.5
+
+- Added genotype-specific orange heterozygote marker shapes in both locus dashboard scatter plots, with 15 filled and 15 open styles before cycling.
+- Marker assignments are deterministic within each locus and independent of allele order.
+- Corrected post-calibration sexID marker presence criteria to use normalized abundance ratios and minimum read depth without an additional absolute pOT threshold; retained the absolute threshold for calibration.
+- Preserves Illumina sample numbers in standard single-end FASTQ filenames while retaining duplicate-sample detection.
+- No changes to the diploid microhaplotype genotype calling model, output file formats, command-line arguments, or software dependencies.
 
 ### v0.3.4
 
